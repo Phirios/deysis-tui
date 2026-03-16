@@ -11,12 +11,14 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph};
 use ratatui::Frame;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AccountSelectorScreen {
     pub selected_account_idx: usize,
-    pub accounts: Vec<UserCredentials>
+    pub accounts: Vec<UserCredentials>,
+    pub checked: HashSet<usize>,
 }
 
 #[async_trait]
@@ -57,6 +59,26 @@ impl Screen for AccountSelectorScreen {
                             )
                         )
                     }
+                    // Space toggles checkbox
+                    crossterm::event::KeyCode::Char(' ') => {
+                        if self.checked.contains(&self.selected_account_idx) {
+                            self.checked.remove(&self.selected_account_idx);
+                        } else {
+                            self.checked.insert(self.selected_account_idx);
+                        }
+                        ScreenAction::None
+                    }
+                    // 'a' selects/deselects all
+                    crossterm::event::KeyCode::Char('a') => {
+                        if self.checked.len() == self.accounts.len() {
+                            self.checked.clear();
+                        } else {
+                            for i in 0..self.accounts.len() {
+                                self.checked.insert(i);
+                            }
+                        }
+                        ScreenAction::None
+                    }
                     crossterm::event::KeyCode::Char('d') => {
                         let current_screen = self.clone();
                         let accounts = self.accounts.clone();
@@ -82,7 +104,8 @@ impl Screen for AccountSelectorScreen {
                                         }
                                         ScreenAction::ChangeScreen(screen(Self {
                                             selected_account_idx: 0,
-                                            accounts
+                                            accounts,
+                                            checked: HashSet::new(),
                                         }))
                                     }),
                                     no_action: Box::new(move || {
@@ -112,65 +135,136 @@ impl Screen for AccountSelectorScreen {
                         ScreenAction::None
                     }
                     crossterm::event::KeyCode::Enter => {
-                        let selected_account = self.accounts.get(self.selected_account_idx).cloned().expect("Account not found");
-                        let creds = app.switch_to_user(&selected_account.email).await;
-                        let auth_check_http_client = app.http_client.clone();
-                        ScreenAction::ChangeScreenAsync {
-                            message: "Giriş bilgileri doğrulanıyor...".to_string(),
-                            future: Box::pin(async move {
-                                let auth_check = check_auth(&auth_check_http_client).await;
-                                match auth_check {
-                                    true => {
-                                        let user_info = get_user_details(&auth_check_http_client).await;
-                                        match user_info {
-                                            Ok(details) => {
-                                                let user_details = Arc::new(details);
-                                                screen(HomeScreen {
-                                                    user_details,
-                                                    ..HomeScreen::default()
-                                                })
-                                            },
-                                            Err(_e) => {
-                                                screen(PromptScreen {
-                                                    header: "Deysis TUI".to_string(),
-                                                    prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
-                                                    title: "Giriş Yap".to_string(),
-                                                    selection: Selection::Yes,
-                                                    yes_label: "Evet".to_string(),
-                                                    no_label: "Hayır".to_string(),
-                                                    yes_action: Box::new(move || {
-                                                        ScreenAction::ChangeScreen(screen(LoginScreen {
-                                                            user_creds: creds.clone(),
-                                                            ..Default::default()
-                                                        }))
-                                                    }),
-                                                    no_action: Box::new(|| ScreenAction::ExitApp),
-                                                })
+                        // If accounts are checked, use multi-account mode
+                        if !self.checked.is_empty() {
+                            let selected_accounts: Vec<UserCredentials> = self.checked.iter()
+                                .filter_map(|&idx| self.accounts.get(idx).cloned())
+                                .collect();
+                            app.selected_accounts = selected_accounts;
+
+                            // Still need to log in as one account for the UI
+                            // Pick the first checked account
+                            let first_idx = *self.checked.iter().min().unwrap();
+                            let first_account = self.accounts.get(first_idx).cloned().expect("Account not found");
+                            let creds = app.switch_to_user(&first_account.email).await;
+                            let auth_check_http_client = app.http_client.clone();
+                            ScreenAction::ChangeScreenAsync {
+                                message: "Giriş bilgileri doğrulanıyor...".to_string(),
+                                future: Box::pin(async move {
+                                    let auth_check = check_auth(&auth_check_http_client).await;
+                                    match auth_check {
+                                        true => {
+                                            let user_info = get_user_details(&auth_check_http_client).await;
+                                            match user_info {
+                                                Ok(details) => {
+                                                    let user_details = Arc::new(details);
+                                                    screen(HomeScreen {
+                                                        user_details,
+                                                        ..HomeScreen::default()
+                                                    })
+                                                },
+                                                Err(_e) => {
+                                                    screen(PromptScreen {
+                                                        header: "Deysis TUI".to_string(),
+                                                        prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
+                                                        title: "Giriş Yap".to_string(),
+                                                        selection: Selection::Yes,
+                                                        yes_label: "Evet".to_string(),
+                                                        no_label: "Hayır".to_string(),
+                                                        yes_action: Box::new(move || {
+                                                            ScreenAction::ChangeScreen(screen(LoginScreen {
+                                                                user_creds: creds.clone(),
+                                                                ..Default::default()
+                                                            }))
+                                                        }),
+                                                        no_action: Box::new(|| ScreenAction::ExitApp),
+                                                    })
+                                                }
                                             }
                                         }
+                                        false => {
+                                            screen(PromptScreen {
+                                                header: "Deysis TUI".to_string(),
+                                                prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
+                                                title: "Giriş Yap".to_string(),
+                                                selection: Selection::Yes,
+                                                yes_label: "Evet".to_string(),
+                                                no_label: "Hayır".to_string(),
+                                                yes_action: Box::new(move || {
+                                                    ScreenAction::ChangeScreen(screen(LoginScreen {
+                                                        user_creds: first_account.clone(),
+                                                        error_message: None,
+                                                        ..LoginScreen::default()
+                                                    }))
+                                                }),
+                                                no_action: Box::new(|| ScreenAction::ExitApp),
+                                            })
+                                        }
                                     }
-                                    false => {
-                                        screen(PromptScreen {
-                                            header: "Deysis TUI".to_string(),
-                                            prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
-                                            title: "Giriş Yap".to_string(),
-                                            selection: Selection::Yes,
-                                            yes_label: "Evet".to_string(),
-                                            no_label: "Hayır".to_string(),
-                                            yes_action: Box::new(move || {
-                                                ScreenAction::ChangeScreen(screen(LoginScreen {
-                                                    user_creds: selected_account.clone(),
-                                                    error_message: None,
-                                                    ..LoginScreen::default()
-                                                }))
-                                            }),
-                                            no_action: Box::new(|| ScreenAction::ExitApp),
-                                        })
+                                })
+                            }
+                        } else {
+                            // Original single-account behavior
+                            let selected_account = self.accounts.get(self.selected_account_idx).cloned().expect("Account not found");
+                            app.selected_accounts = vec![selected_account.clone()];
+                            let creds = app.switch_to_user(&selected_account.email).await;
+                            let auth_check_http_client = app.http_client.clone();
+                            ScreenAction::ChangeScreenAsync {
+                                message: "Giriş bilgileri doğrulanıyor...".to_string(),
+                                future: Box::pin(async move {
+                                    let auth_check = check_auth(&auth_check_http_client).await;
+                                    match auth_check {
+                                        true => {
+                                            let user_info = get_user_details(&auth_check_http_client).await;
+                                            match user_info {
+                                                Ok(details) => {
+                                                    let user_details = Arc::new(details);
+                                                    screen(HomeScreen {
+                                                        user_details,
+                                                        ..HomeScreen::default()
+                                                    })
+                                                },
+                                                Err(_e) => {
+                                                    screen(PromptScreen {
+                                                        header: "Deysis TUI".to_string(),
+                                                        prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
+                                                        title: "Giriş Yap".to_string(),
+                                                        selection: Selection::Yes,
+                                                        yes_label: "Evet".to_string(),
+                                                        no_label: "Hayır".to_string(),
+                                                        yes_action: Box::new(move || {
+                                                            ScreenAction::ChangeScreen(screen(LoginScreen {
+                                                                user_creds: creds.clone(),
+                                                                ..Default::default()
+                                                            }))
+                                                        }),
+                                                        no_action: Box::new(|| ScreenAction::ExitApp),
+                                                    })
+                                                }
+                                            }
+                                        }
+                                        false => {
+                                            screen(PromptScreen {
+                                                header: "Deysis TUI".to_string(),
+                                                prompt: "Giriş bilginiz geçersiz, giriş yapmak ister misiniz?".to_string(),
+                                                title: "Giriş Yap".to_string(),
+                                                selection: Selection::Yes,
+                                                yes_label: "Evet".to_string(),
+                                                no_label: "Hayır".to_string(),
+                                                yes_action: Box::new(move || {
+                                                    ScreenAction::ChangeScreen(screen(LoginScreen {
+                                                        user_creds: selected_account.clone(),
+                                                        error_message: None,
+                                                        ..LoginScreen::default()
+                                                    }))
+                                                }),
+                                                no_action: Box::new(|| ScreenAction::ExitApp),
+                                            })
+                                        }
                                     }
-                                }
-                            })
+                                })
+                            }
                         }
-
                     }
                     _ => {
                         // Ignore other events
@@ -213,7 +307,13 @@ impl Screen for AccountSelectorScreen {
         self.render_account_list(frame, h_chunks[1]);
 
         // Footer instructions
-        let footer = Paragraph::new(" ↑↓ Seç | Enter: Giriş Yap | Esc: Çıkış | n: Yeni hesap ekle | d: Hesap sil")
+        let checked_count = self.checked.len();
+        let footer_text = if checked_count > 0 {
+            format!(" ↑↓ Seç | Space: İşaretle | a: Tümü | Enter: {} kişi ile devam | n: Yeni | d: Sil | Esc: Çıkış", checked_count)
+        } else {
+            " ↑↓ Seç | Space: İşaretle | a: Tümü | Enter: Giriş Yap | n: Yeni hesap | d: Sil | Esc: Çıkış".to_string()
+        };
+        let footer = Paragraph::new(footer_text)
             .style(Style::default()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::ITALIC));
@@ -224,7 +324,15 @@ impl Screen for AccountSelectorScreen {
 impl AccountSelectorScreen {
 
     fn render_header(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let header_text = "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n   👥 Hesap Seçimi   \n━━━━━━━━━━━━━━━━━━━━━━━━━━━";
+        let checked_count = self.checked.len();
+        let header_text = if checked_count > 0 {
+            format!(
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n   👥 Hesap Seçimi ({} seçili)   \n━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+                checked_count
+            )
+        } else {
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n   👥 Hesap Seçimi   \n━━━━━━━━━━━━━━━━━━━━━━━━━━━".to_string()
+        };
 
         let header = Paragraph::new(header_text)
             .style(Style::default()
@@ -237,7 +345,6 @@ impl AccountSelectorScreen {
 
     fn render_account_list(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
         if self.accounts.is_empty() {
-            // Show loading or empty state
             let empty = Paragraph::new("\n\n\n    Hesaplar yükleniyor...")
                 .style(Style::default().fg(Color::DarkGray))
                 .alignment(Alignment::Center)
@@ -254,18 +361,24 @@ impl AccountSelectorScreen {
             .enumerate()
             .map(|(idx, account)| {
                 let is_selected = idx == self.selected_account_idx;
+                let is_checked = self.checked.contains(&idx);
 
-                // Format: email and username
+                let checkbox = if is_checked { "[✔]" } else { "[ ]" };
+
                 let display_text = if is_selected {
-                    format!(" ▶  📧 {}", account.email)
+                    format!(" ▶ {} 📧 {}", checkbox, account.email)
                 } else {
-                    format!("    📧 {}", account.email)
+                    format!("   {} 📧 {}", checkbox, account.email)
                 };
 
                 let style = if is_selected {
                     Style::default()
                         .fg(Color::Black)
                         .bg(Color::Green)
+                        .add_modifier(Modifier::BOLD)
+                } else if is_checked {
+                    Style::default()
+                        .fg(Color::Green)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()

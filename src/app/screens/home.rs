@@ -8,6 +8,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph};
 use ratatui::Frame;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use crate::app::screens::account_selector::AccountSelectorScreen;
 use crate::utils::config::Config;
@@ -53,7 +54,8 @@ impl Screen for HomeScreen {
                                 crate::app::screens::ScreenAction::ChangeScreen(crate::app::screen(
                                     AccountSelectorScreen {
                                         accounts,
-                                        selected_account_idx: 0
+                                        selected_account_idx: 0,
+                                        checked: HashSet::new(),
                                     }
                                 ))
                             }

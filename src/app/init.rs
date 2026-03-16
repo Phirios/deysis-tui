@@ -24,11 +24,13 @@ impl App {
             screen: screen(AccountSelectorScreen {
                 accounts,
                 selected_account_idx: 0,
+                checked: std::collections::HashSet::new(),
             }),
             http_client,
             user_details: None,
             config,
-            cookie_store
+            cookie_store,
+            selected_accounts: Vec::new(),
         }
     }
 

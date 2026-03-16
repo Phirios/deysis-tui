@@ -18,7 +18,8 @@ pub struct App {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     http_client: reqwest::Client,
     user_details: Option<Arc<UserDetails>>,
-    config: Arc<Mutex<Config>>
+    config: Arc<Mutex<Config>>,
+    pub selected_accounts: Vec<crate::utils::config::UserCredentials>,
 }
 
 fn screen<S: Screen + 'static>(screen: S) -> Box<dyn Screen> {

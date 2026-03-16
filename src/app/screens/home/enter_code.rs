@@ -3,11 +3,15 @@ use crate::app::screens::home::HomeScreen;
 use crate::app::screens::prompt::PromptScreen;
 use crate::app::screens::ScreenAction;
 use crate::requests::join_class::join_class;
+use crate::utils::initialize_client::initialize_client;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
 use crate::requests::gen_coords::gen_coords;
+use crate::requests::check_auth::check_auth;
+use reqwest_cookie_store::CookieStoreMutex;
+use std::sync::Arc;
 
 pub struct EnterCodeScreen {
     code: String,
@@ -56,65 +60,152 @@ impl crate::app::screens::Screen for EnterCodeScreen {
                             return ScreenAction::None;
                         }
                         let code = self.code.clone();
-                        let http_client = app.http_client.clone();
                         let user_details = app.user_details.clone().unwrap();
-                        let coords = self.current_location.clone();
-                        ScreenAction::ChangeScreenAsync {
-                            message: "Submitting code...".into(),
-                            future: Box::pin(async move {
-                                let result = join_class(&http_client, code, coords).await;
-                                match result {
-                                    Ok(true) => screen(
-                                        PromptScreen {
+                        let selected_accounts = app.selected_accounts.clone();
+
+                        if selected_accounts.len() <= 1 {
+                            // Single account mode (original behavior)
+                            let http_client = app.http_client.clone();
+                            let coords = self.current_location.clone();
+                            ScreenAction::ChangeScreenAsync {
+                                message: "Kod gönderiliyor...".into(),
+                                future: Box::pin(async move {
+                                    let result = join_class(&http_client, code, coords).await;
+                                    match result {
+                                        Ok(true) => screen(
+                                            PromptScreen {
+                                                selection: crate::app::screens::prompt::Selection::Yes,
+                                                header: "Başarılı!".into(),
+                                                title: "Başarıyla yoklamaya katıldınız.".into(),
+                                                prompt: "Başarıyla yoklamaya katıldınız, devam etmek ister misiniz?".into(),
+                                                yes_label: "Evet".into(),
+                                                no_label: "Hayır".into(),
+                                                yes_action: Box::new(move || {
+                                                    let user_details = user_details.clone();
+                                                    ScreenAction::ChangeScreen(screen(
+                                                        HomeScreen {
+                                                            selection: crate::app::screens::home::HomeScreenSelection::EnterCode,
+                                                            user_details
+                                                        }
+                                                    ))
+                                                }),
+                                                no_action: Box::new(|| ScreenAction::ExitApp),
+                                            }
+                                        ),
+                                        Ok(false) => screen(PromptScreen {
                                             selection: crate::app::screens::prompt::Selection::Yes,
-                                            header: "Başarılı!".into(),
-                                            title: "Başarıyla yoklamaya katıldınız.".into(),
-                                            prompt: "Başarıyla yoklamaya katıldınız, devam etmek ister misiniz?".into(),
+                                            header: "Hata!".into(),
+                                            title: "Yoklamaya katılamadınız.".into(),
+                                            prompt: "Geçersiz kod girdiniz, tekrar denemek ister misiniz?".into(),
                                             yes_label: "Evet".into(),
                                             no_label: "Hayır".into(),
-                                            yes_action: Box::new(move || {
-                                                let user_details = user_details.clone();
+                                            yes_action: Box::new(|| {
                                                 ScreenAction::ChangeScreen(screen(
-                                                    HomeScreen {
-                                                        selection: crate::app::screens::home::HomeScreenSelection::EnterCode,
-                                                        user_details
-                                                    }
+                                                    EnterCodeScreen::new()
                                                 ))
                                             }),
                                             no_action: Box::new(|| ScreenAction::ExitApp),
+                                        }),
+                                        Err(e) => screen(PromptScreen {
+                                            selection: crate::app::screens::prompt::Selection::Yes,
+                                            header: "Hata!".into(),
+                                            title: "Yoklamaya katılamadınız.".into(),
+                                            prompt: format!("Bir hata oluştu: {}. Tekrar denemek ister misiniz?", e),
+                                            yes_label: "Evet".into(),
+                                            no_label: "Hayır".into(),
+                                            yes_action: Box::new(|| {
+                                                ScreenAction::ChangeScreen(screen(
+                                                    EnterCodeScreen::new()
+                                                ))
+                                            }),
+                                            no_action: Box::new(|| ScreenAction::ExitApp),
+                                        })
+                                    }
+                                })
+                            }
+                        } else {
+                            // Multi-account mode
+                            ScreenAction::ChangeScreenAsync {
+                                message: format!("{} hesap için kod gönderiliyor...", selected_accounts.len()),
+                                future: Box::pin(async move {
+                                    let mut results: Vec<(String, Result<bool, String>)> = Vec::new();
+
+                                    for account in &selected_accounts {
+                                        // Random delay between 200-1500ms for natural timing
+                                        let delay_ms = (rand::random::<u64>() % 300) + 200;
+                                        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+
+                                        // Create a dedicated HTTP client for this account's cookies
+                                        let cookie_store = Arc::new(CookieStoreMutex::new(account.cookies.clone()));
+                                        let client = match initialize_client(cookie_store).await {
+                                            Ok(c) => c,
+                                            Err(e) => {
+                                                results.push((account.email.clone(), Err(format!("Client hatası: {}", e))));
+                                                continue;
+                                            }
+                                        };
+
+                                        // Check auth and refresh if needed
+                                        let is_auth = check_auth(&client).await;
+                                        if !is_auth {
+                                            results.push((account.email.clone(), Err("Oturum geçersiz".to_string())));
+                                            continue;
                                         }
-                                    ),
-                                    Ok(false) => screen(PromptScreen {
+
+                                        // Generate unique coords for each account
+                                        let coords = gen_coords();
+                                        let result = join_class(&client, code.clone(), coords).await;
+                                        match result {
+                                            Ok(success) => results.push((account.email.clone(), Ok(success))),
+                                            Err(e) => results.push((account.email.clone(), Err(e.to_string()))),
+                                        }
+                                    }
+
+                                    // Build result summary
+                                    let mut summary_lines = Vec::new();
+                                    let mut all_success = true;
+                                    for (email, result) in &results {
+                                        let short_email = if email.len() > 20 {
+                                            format!("{}...", &email[..17])
+                                        } else {
+                                            email.clone()
+                                        };
+                                        match result {
+                                            Ok(true) => summary_lines.push(format!("✔ {}", short_email)),
+                                            Ok(false) => {
+                                                summary_lines.push(format!("✘ {} (geçersiz kod)", short_email));
+                                                all_success = false;
+                                            }
+                                            Err(e) => {
+                                                summary_lines.push(format!("✘ {} ({})", short_email, e));
+                                                all_success = false;
+                                            }
+                                        }
+                                    }
+
+                                    let summary = summary_lines.join(" | ");
+                                    let header = if all_success { "Tümü Başarılı!" } else { "Sonuçlar" };
+
+                                    screen(PromptScreen {
                                         selection: crate::app::screens::prompt::Selection::Yes,
-                                        header: "Hata!".into(),
-                                        title: "Yoklamaya katılamadınız.".into(),
-                                        prompt: "Geçersiz kod girdiniz, tekrar denemek ister misiniz?".into(),
+                                        header: header.into(),
+                                        title: format!("{}/{} başarılı", results.iter().filter(|(_, r)| matches!(r, Ok(true))).count(), results.len()),
+                                        prompt: format!("{} Devam etmek ister misiniz?", summary),
                                         yes_label: "Evet".into(),
                                         no_label: "Hayır".into(),
-                                        yes_action: Box::new(|| {
+                                        yes_action: Box::new(move || {
+                                            let user_details = user_details.clone();
                                             ScreenAction::ChangeScreen(screen(
-                                                EnterCodeScreen::new()
+                                                HomeScreen {
+                                                    selection: crate::app::screens::home::HomeScreenSelection::EnterCode,
+                                                    user_details
+                                                }
                                             ))
                                         }),
                                         no_action: Box::new(|| ScreenAction::ExitApp),
                                     })
-                                    ,
-                                    Err(e) => screen(PromptScreen {
-                                        selection: crate::app::screens::prompt::Selection::Yes,
-                                        header: "Hata!".into(),
-                                        title: "Yoklamaya katılamadınız.".into(),
-                                        prompt: format!("Bir hata oluştu: {}. Tekrar denemek ister misiniz?", e),
-                                        yes_label: "Evet".into(),
-                                        no_label: "Hayır".into(),
-                                        yes_action: Box::new(|| {
-                                            ScreenAction::ChangeScreen(screen(
-                                                EnterCodeScreen::new()
-                                            ))
-                                        }),
-                                        no_action: Box::new(|| ScreenAction::ExitApp),
-                                    })
-                                }
-                            })
+                                })
+                            }
                         }
                     }
                     _ => ScreenAction::None,
